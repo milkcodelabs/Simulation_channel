@@ -16,6 +16,10 @@ from simchan.framedata import FrameData
 from simchan.spec.schema import VideoSpec
 
 WORDS_PER_SECOND = 2.6  # typical narration pace; only used when there is no audio yet
+# A sim day needs at least this many video frames to play as a whole day with a
+# visible sunrise and sunset. Scenes that cover more days than that allows
+# become a montage of evenly spaced whole days, and the day counter shows the jumps.
+MIN_FRAMES_PER_DAY = 60
 
 
 @dataclass
@@ -43,6 +47,7 @@ class RenderPlan:
     sim_meta: dict
     color_range: tuple[float, float]
     scenes: list[ScenePlan] = field(default_factory=list)
+    render_scale: int = 100  # resolution percentage the frames were rendered at
 
     @property
     def total_frames(self) -> int:
@@ -57,6 +62,28 @@ class RenderPlan:
 
 def estimate_beat_seconds(spec: VideoSpec) -> dict[str, float]:
     return {b.id: len(b.narration.split()) / (WORDS_PER_SECOND * spec.voice.speed) for b in spec.beats}
+
+
+def _sample_scene(data: FrameData, days: tuple[int, int], n: int, scene_id: str) -> list[float]:
+    """Pick a fractional sim frame for each of the scene's n video frames."""
+    first, last = days
+    last = min(last, int(data.frame_day.max()))
+    n_days = last - first + 1
+    if n_days * MIN_FRAMES_PER_DAY <= n or n < 2 * MIN_FRAMES_PER_DAY:
+        idx = data.frames_for_days(first, last)
+        if idx.size == 0:
+            raise ValueError(f"scene {scene_id}: sim has no frames for days {days}")
+        return np.linspace(idx[0], idx[-1], n).tolist()
+    k = max(1, n // MIN_FRAMES_PER_DAY)
+    shown = np.unique(np.round(np.linspace(first, last, k)).astype(int))
+    bounds = np.round(np.linspace(0, n, len(shown) + 1)).astype(int)
+    out: list[float] = []
+    for day, a, b in zip(shown, bounds[:-1], bounds[1:]):
+        idx = data.frames_for_days(int(day), int(day))
+        if idx.size == 0:
+            raise ValueError(f"scene {scene_id}: sim has no frames for day {day}")
+        out += np.linspace(idx[0], idx[-1], b - a).tolist()
+    return out
 
 
 def build_plan(
@@ -91,10 +118,7 @@ def build_plan(
         for scene in beat.scenes:
             dur = beat_len * scene.weight / total_w
             n = max(1, int(round(dur * fps)))
-            idx = data.frames_for_days(*scene.days)
-            if idx.size == 0:
-                raise ValueError(f"scene {scene.id}: sim has no frames for days {scene.days}")
-            sim_frames = np.linspace(idx[0], idx[-1], n).tolist()
+            sim_frames = _sample_scene(data, scene.days, n, scene.id)
             plan.scenes.append(
                 ScenePlan(
                     id=scene.id,

@@ -33,14 +33,21 @@
   - the fate rule, the equilibrium population size (within 12%), and
     determinism;
   - evolution from 2 and from 20 settles far above the efficient speed.
-- **Open: the mean-field gap.** The mean-field evolutionarily stable speed is
-  12.1, but the sim settles at about 10. Direct measurement shows mean-field
-  overstates the edge a slightly faster creature gets in a crowd, by about 4%.
-  The gap is not caused by the walls (it persists in a 3x larger arena) or by
-  the finite population (the correction is under 1%). Until it is explained,
-  narration should say "about twice the efficient speed", which the sim
-  supports, not quote 12. A better theory (pair correlations between
-  creatures' paths) or a sim-based invasion analysis would close it.
+- **The 10 vs 12 gap, resolved.** Mean-field theory predicted an
+  evolutionarily stable speed of 12.1; the sim settles near 10. Two causes:
+  1. *Geometry.* A walled arena forces paths to bend and re-cross; the strip
+     formula `2 R v tau` overstates swept area. `coverage_curve` measures the
+     area a path covers as a function of its length (rasterised from the sim's
+     own motion rules), and `bounded_*` theory built on it predicts single
+     creature intake within 0.3% and moves the ESS to 11.45.
+  2. *No single winner.* Fast creatures eat early but burn out; slow ones are
+     still awake when the sprinters stop, and get the leftovers. That
+     frequency dependence keeps the population a spread of speeds, so no one
+     ESS describes it. `evolve_distribution` iterates the full replicator-
+     mutator over a speed grid and predicts mean 10.1, sd 3.0; the sim gives
+     about 9.6 to 10, sd 2.8. A slow test checks this from two starting speeds.
+  Narration now says "settles near ten, twice the efficient speed, yet never
+  becomes one speed".
 - **Paths curve smoothly** (turning radius at least 2R). Jittery random
   turning made slow creatures re-sweep their own trail and broke the
   swept-area formula by up to 10%.
@@ -57,22 +64,22 @@
 - **One object per entity is a proof-of-concept shortcut.** Big scenes move to
   USD point caches with Geometry Nodes instancing (`architecture.md`).
 
-## Open, for Michael
+## Michael's choices (2026-12-04)
 
-1. **Real or fictional places and craft.** A real city (OpenStreetMap data,
-   ODbL attribution required) and real spacecraft such as the ISS are more
-   engaging. But an epidemic "in Paris" or the ISS "hit by debris" can read as
-   a prediction, so these would need clear "hypothetical scenario" framing.
-   The alternative is realistic but fictional cities and craft.
-2. **Music approach.** Recommended: rule-based composition with open-source
-   synths, which is deterministic, costs nothing and carries no licence risk.
-   The alternative, or an added layer, is AI-generated stems, once a model's
-   licence clearly allows monetised use.
-3. **Order of the next domains.** Recommended: core generalisation first, then
-   the city epidemic, then reentry, then the debris field.
-4. **Voice.** Kokoro (fast, stock voices) or F5-TTS (cloned voice, which
-   needs a reference recording you have rights to).
-5. **The mean-field gap.** Whether to spend time closing it now or ship the
-   natural-selection video with the "about twice" framing.
-6. **Channel name and visual identity**, which feed the look presets and the
-   music palette.
+- **Real craft:** the ISS (debris field) and Mir (reentry and breakup, as it
+  happened in 2001). Framing still marks hypothetical scenarios as such.
+- **Music:** rule-based NumPy synths, one track per video. Three palettes
+  (diorama, neon, documentary), moods per narration beat, a sim data curve
+  driving the arpeggio, and a shared four-note channel motif.
+- **Style first:** before new domains, the arena video is rendered end to end
+  in three looks (diorama, neon, documentary) with matching music, so a
+  channel style can be chosen. Then: city epidemic, Mir reentry, ISS debris.
+- **Long runs** (full renders, long tests) run in the cloud right away.
+- **Voice:** Kokoro `am_michael` for the test videos.
+
+## Still open, for Michael
+
+1. Which of the three styles (or which mix) becomes the channel look.
+2. Channel name.
+3. Voice: keep Kokoro or clone a voice with F5-TTS (needs a recording you have
+   rights to).

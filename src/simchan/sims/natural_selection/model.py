@@ -156,6 +156,24 @@ def reflect(pos: np.ndarray, heading: np.ndarray, curvature: np.ndarray, L: floa
         curvature[hit] = -curvature[hit]
 
 
+def wander_step(
+    heading: np.ndarray, curvature: np.ndarray, ds: np.ndarray, p: SpeedSelectionParams, rng: np.random.Generator
+) -> tuple[np.ndarray, np.ndarray]:
+    """Smoothly curving paths.
+
+    Curvature is an Ornstein-Uhlenbeck process in arc length, clipped so the
+    turning radius never drops below ``2 * sense_radius``. Paths therefore
+    never fold back onto ground they have just swept. Because the process runs
+    in arc length, the shape of a path does not depend on speed, so the area a
+    creature sweeps depends only on how far it travels (see
+    :func:`simchan.sims.natural_selection.analytic.coverage_curve`).
+    """
+    decay = np.exp(-ds / p.wander_length)
+    noise = p.wander * np.sqrt(1 - decay**2) * rng.standard_normal(len(ds))
+    k = np.clip(curvature * decay + noise, -0.5 / p.sense_radius, 0.5 / p.sense_radius)
+    return (heading + k * ds) % (2 * np.pi), k
+
+
 class SpeedSelectionSim:
     """Run the model. Use :meth:`run` for a whole experiment or :meth:`step_day` for one day."""
 
@@ -245,19 +263,7 @@ class SpeedSelectionSim:
         return list(zip(idx[ci[win]].tolist(), fi[win].tolist()))
 
     def _wander(self, pop: Population, ds: np.ndarray) -> None:
-        """Smoothly curving paths.
-
-        Curvature is an Ornstein-Uhlenbeck process in arc length, clipped so the
-        turning radius never drops below ``2 * sense_radius``. Paths therefore
-        never fold back onto ground they have just swept, which keeps the
-        swept-area formulas in :mod:`.analytic` accurate.
-        """
-        p = self.p
-        decay = np.exp(-ds / p.wander_length)
-        noise = p.wander * np.sqrt(1 - decay**2) * self.rng.standard_normal(len(ds))
-        k = np.clip(pop.curvature * decay + noise, -0.5 / p.sense_radius, 0.5 / p.sense_radius)
-        pop.curvature = k
-        pop.heading = (pop.heading + k * ds) % (2 * np.pi)
+        pop.heading, pop.curvature = wander_step(pop.heading, pop.curvature, ds, self.p, self.rng)
 
     # ------------------------------------------------------------------ one day
     def step_day(self, recorder: FrameRecorder | None = None) -> DayResult:

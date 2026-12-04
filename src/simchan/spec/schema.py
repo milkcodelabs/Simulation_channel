@@ -96,6 +96,9 @@ class BeatSpec(_Strict):
     id: str
     narration: str = Field(min_length=1, description="Exactly what the voice says during this beat.")
     pad_after: float = Field(0.4, ge=0, le=10, description="Seconds of silence after the narration.")
+    mood: Literal["calm", "curious", "playful", "tense", "ominous", "driving", "triumphant", "outro"] = Field(
+        "curious", description="Drives the music arrangement for this beat."
+    )
     scenes: list[SceneSpec] = Field(min_length=1)
 
 
@@ -106,9 +109,10 @@ class VoiceSpec(_Strict):
 
 
 class MusicSpec(_Strict):
-    track: str = Field(description="Path under assets/music/, licensed for YouTube use.")
-    volume_db: float = Field(-20.0, le=0)
-    duck_db: float = Field(-8.0, le=0, description="Extra attenuation while the voice is speaking.")
+    palette: Literal["diorama", "neon", "documentary"] | None = Field(
+        None, description="Procedural music palette; defaults to the one matching render.style."
+    )
+    seed: int = Field(0, ge=0, description="Varies the generated track while keeping the palette.")
 
 
 class RenderSpec(_Strict):
@@ -116,7 +120,9 @@ class RenderSpec(_Strict):
     fps: int = Field(30, ge=12, le=120)
     engine: Literal["cycles", "eevee"] = "cycles"
     samples: int = Field(64, ge=1, le=4096)
-    style: str = Field("default", description="Look preset under simchan/render/styles (colors, materials, lighting).")
+    style: Literal["diorama", "neon", "documentary"] = Field(
+        "neon", description="Look preset: materials, lighting, camera lens, overlay theme and default music palette."
+    )
     color_range: tuple[float, float] | None = Field(
         None, description="Trait values mapped to the ends of the colour scale. Default: 5th-95th percentile of the run."
     )
@@ -138,7 +144,7 @@ class VideoSpec(_Strict):
     sim: SimSpec
     render: RenderSpec = Field(default_factory=RenderSpec)
     voice: VoiceSpec = Field(default_factory=VoiceSpec)
-    music: MusicSpec | None = None
+    music: MusicSpec = Field(default_factory=MusicSpec)
     beats: list[BeatSpec] = Field(min_length=1)
     publish: PublishSpec = Field(default_factory=PublishSpec)
 

@@ -49,23 +49,34 @@ def test_competition_matches_mean_field_depletion(n, speed):
     assert abs(eaten.mean() - lam) < max(3 * se, 0.03 * lam), (eaten.mean(), lam, se)
 
 
-def test_mixed_speeds_split_food_as_mean_field_predicts():
-    """Slow and fast creatures sharing food: each group's intake within 6% of the mean-field model.
+@pytest.mark.parametrize("speed", [4.0, 8.0, 12.0])
+def test_coverage_curve_gives_exact_single_creature_intake(speed):
+    """In the walled arena, plentiful food: meals match rho0 * U(v tau) from the measured coverage curve within 1%.
 
-    The model is approximate here: it slightly overstates how much the faster
-    group gains (see docs/decisions.md, 'Open: mean-field gap').
+    This is the geometry correction (wall bounces, self-overlap) that the
+    plain strip formula 2 R v tau misses by about 5%.
     """
+    p = SpeedSelectionParams(food_per_day=1800, initial_population=10)
+    eaten = np.concatenate([_one_day(p, np.full(10, speed), s) for s in range(60)])
+    lam = float(A.bounded_intake(p, np.full(10, speed))[0])
+    assert abs(eaten.mean() / lam - 1) < max(0.01, 3.5 * np.sqrt(lam / eaten.size) / lam), (eaten.mean(), lam)
+    strip = float(A.mean_field_intake(p, np.full(10, speed))[0])
+    assert strip > lam  # the naive strip formula overestimates
+
+
+def test_mixed_speeds_split_food_as_bounded_theory_predicts():
+    """Slow and fast creatures sharing scarce food: each group's intake within 3% of the bounded-arena theory."""
     p = SpeedSelectionParams()
     speeds = np.where(np.arange(80) % 2 == 0, 2.0, 8.0)
     totals = np.zeros(2)
-    days = 30
+    days = 40
     for s in range(days):
         e = _one_day(p, speeds, s)
         totals += [e[speeds == 2.0].mean(), e[speeds == 8.0].mean()]
     observed = totals / days
-    mf = A.mean_field_intake(p, speeds)
-    predicted = np.array([mf[0], mf[1]])
-    assert np.all(np.abs(observed / predicted - 1) < 0.06), (observed, predicted)
+    th = A.bounded_intake(p, speeds)
+    predicted = np.array([th[0], th[1]])
+    assert np.all(np.abs(observed / predicted - 1) < 0.03), (observed, predicted)
 
 
 def test_energy_limits_forage_time_and_walls_hold():
@@ -127,18 +138,38 @@ def test_ess_is_faster_than_efficient_speed_and_has_zero_gradient():
 
 @pytest.mark.slow
 @pytest.mark.parametrize("start", [2.0, 20.0])
-def test_competition_drives_speed_above_efficient_speed(start):
-    """From either side, evolution settles well above sqrt(b/c) and near the mean-field ESS.
+def test_evolved_speeds_match_distribution_theory(start):
+    """The evolved population matches the mean-field evolution of the whole speed distribution.
 
-    The sim settles about 15% below the mean-field ESS (about 10 vs 12); the
-    band here is wide on purpose until that gap is explained.
+    A single "best speed" does not exist here: once sprinters dominate, slower
+    creatures that keep foraging after the sprinters run out of energy can
+    invade, so a broad spread of speeds persists. evolve_distribution() follows
+    that spread deterministically (infinite population). The sim, with about
+    55 creatures and random drift, should match its mean within 8% and its
+    spread within 30%.
     """
-    p = SpeedSelectionParams(days=260, initial_speed=start, mutation_sigma=0.1)
+    p = SpeedSelectionParams(days=400, initial_speed=start, mutation_sigma=0.1)
     sim = SpeedSelectionSim(p, seed=7)
-    sim.run(record=False)
-    late = np.mean(sim.summary.mean_speed[-80:])
-    assert late > 1.6 * A.efficient_speed(p), late
-    assert abs(late / A.ess_speed(p) - 1) < 0.25, late
+    speeds = []
+    for d in range(p.days):
+        res = sim.step_day()
+        if d >= 150:
+            speeds.append(sim.pop.speed.copy())
+        sim.end_of_day(res)
+    allsp = np.concatenate(speeds)
+    theory = A.evolve_distribution(p, generations=600, start=start)
+    g, x = theory["grid"], theory["dist"]
+    mean = float((g * x).sum())
+    sd = float(np.sqrt((x * (g - mean) ** 2).sum()))
+    assert allsp.mean() > 1.6 * A.efficient_speed(p)
+    assert abs(allsp.mean() / mean - 1) < 0.08, (allsp.mean(), mean)
+    assert abs(allsp.std() / sd - 1) < 0.30, (allsp.std(), sd)
+
+
+def test_bounded_ess_sits_between_efficient_speed_and_strip_theory():
+    p = SpeedSelectionParams()
+    ess = A.bounded_ess_speed(p)
+    assert A.efficient_speed(p) * 1.8 < ess < A.ess_speed(p)
 
 
 def test_no_selection_without_variation():

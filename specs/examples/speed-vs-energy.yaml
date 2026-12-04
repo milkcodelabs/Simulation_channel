@@ -23,17 +23,22 @@ sim:
 
 render:
   resolution: [1920, 1080]
-  fps: 30
+  fps: 24
   engine: cycles
   samples: 64
-  color_range: [2.0, 8.0]   # speed shown as full blue .. full orange
+  style: neon
+  color_range: [2.0, 14.0]   # speed mapped to the two ends of the colour scale
 
 voice:
   engine: kokoro
-  voice: af_heart
+  voice: am_michael
+
+music:
+  seed: 3   # palette follows render.style unless set here
 
 beats:
   - id: hook
+    mood: curious
     narration: >
       These creatures need food to survive, and two meals to have a baby.
       Fast ones reach food first. So why doesn't evolution just make them faster and faster?
@@ -45,6 +50,7 @@ beats:
           - {type: title, text: "Speed vs Energy"}
 
   - id: rules
+    mood: playful
     narration: >
       Every morning ninety pieces of food appear, and every creature gets the same energy.
       Moving costs energy, and the cost grows with the square of speed. No meal, it dies.
@@ -61,6 +67,7 @@ beats:
           - {type: counter, what: day}
 
   - id: efficiency
+    mood: tense
     narration: >
       If each creature were alone, the math says the best speed is the one that covers the
       most ground per unit of energy: the square root of the base cost over the speed cost. Here, that's five.
@@ -73,14 +80,18 @@ beats:
           - {type: chart, series: day_mean_speed, kind: line, position: bottom_right, reference: 5.0, reference_label: "most efficient"}
 
   - id: race
+    mood: driving
     narration: >
       But they blow straight past five. Food is shared, and a meal you eat early is a meal nobody else gets.
-      Competition turns foraging into a race, and the population settles at about twice the efficient speed.
+      So foraging becomes a race, and the average settles near ten, twice the efficient speed.
+      Yet it never becomes one speed. Once sprinters burn out, the slowpokes still awake get the leftovers,
+      so the arena stays a mix of both.
     scenes:
       - id: race-settle
         days: [61, 199]
         camera: {preset: orbit, height_deg: 60, orbit_deg: 60}
         overlays:
+          - {type: counter, what: day}
           - {type: chart, series: day_mean_speed, kind: line, position: bottom_right, reference: 5.0, reference_label: "most efficient"}
 
 publish:

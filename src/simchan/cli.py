@@ -109,6 +109,59 @@ def cmd_encode(args) -> int:
     return 0
 
 
+def cmd_make(args) -> int:
+    """Everything from spec to video.mp4 for one style; reuses whatever is already done.
+
+    Shared by all styles: runs/<id>/sim.npz and runs/<id>/voice/.
+    Per style: runs/<id>/<style>/plan.json, frames/, video.mp4, video.srt.
+    """
+    import dataclasses
+
+    from simchan import voice as vo
+    from simchan.assemble.video import assemble
+    from simchan.render import render_scene
+
+    spec, params = load_spec(args.spec)
+    run = _run_dir(args, spec)
+    style = args.style or spec.render.style
+    spec = spec.model_copy(update={"render": spec.render.model_copy(update={"style": style})})
+    if args.samples:
+        spec.render.samples = args.samples
+
+    sim_path = run / "sim.npz"
+    if not sim_path.exists():
+        sims.get(spec.sim.name).run(params, spec.sim.seed).save(sim_path)
+    data = FrameData.load(sim_path)
+
+    voice_dir = run / "voice"
+    voice = vo.load(voice_dir) if (voice_dir / "voice.json").exists() else {}
+    if [" ".join(c.text for c in voice[b.id].captions) if b.id in voice else None for b in spec.beats] != [
+        " ".join(vo.split_sentences(b.narration)) for b in spec.beats
+    ]:
+        voice = vo.synthesize(spec, voice_dir)  # narration changed since the last run
+
+    out = run / style
+    plan = build_plan(spec, data, sim_path, {b: a.duration for b, a in voice.items()})
+    plan = dataclasses.replace(plan, render_scale=args.scale)
+    plan_path = plan.save(out / "plan.json")
+    print(f"[{style}] {plan.total_frames} frames, {plan.total_frames / plan.fps:.1f}s")
+
+    script = sims.get(spec.sim.name).render_script
+    for sc in plan.scenes:
+        target = out / "frames" / sc.id
+        done = len(list(target.glob("frame_*.png"))) if target.exists() else 0
+        if done >= len(sc.sim_frames):
+            continue
+        print(f"[{style}] render {sc.id} ({len(sc.sim_frames)} frames)", flush=True)
+        render_scene(plan_path, plan, sc.id, out / "frames", script,
+                     scale=args.scale, samples=args.samples, cpu_only=args.cpu)
+
+    video = assemble(spec, plan, data, voice, out / "frames", style, out / "video.mp4",
+                     seed=spec.music.seed, burn_captions=not args.no_captions)
+    print(f"wrote {video}")
+    return 0
+
+
 def cmd_approve(args) -> int:
     from simchan.publish import approve
 
@@ -155,6 +208,15 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--max-frames", type=int, help="Render only the first N frames of each scene.")
     p.add_argument("--cpu", action="store_true", help="Do not try to use a GPU.")
     p.set_defaults(fn=cmd_render)
+
+    p = sub.add_parser("make", help="Simulate, voice, plan, render and assemble one style into a video.")
+    p.add_argument("spec")
+    p.add_argument("--style", choices=["diorama", "neon", "documentary"])
+    p.add_argument("--scale", type=int, default=100, help="Resolution percentage, e.g. 50 for previews.")
+    p.add_argument("--samples", type=int, help="Override render samples.")
+    p.add_argument("--cpu", action="store_true", help="Do not try to use a GPU.")
+    p.add_argument("--no-captions", action="store_true", help="Do not burn captions into the picture.")
+    p.set_defaults(fn=cmd_make)
 
     p = sub.add_parser("approve", help="Record that a person reviewed video.mp4 (required before upload).")
     p.add_argument("run_dir")
