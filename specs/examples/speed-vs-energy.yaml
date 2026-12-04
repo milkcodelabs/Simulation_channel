@@ -13,12 +13,11 @@ sim:
   name: natural_selection.speed
   seed: 42
   params:
-    days: 150
+    days: 200
     initial_speed: 2.0
     mutation_sigma: 0.1
     arena_size: 60
-    food_count: 72
-    carrying_capacity: 150
+    food_per_day: 90
     base_cost: 1.0
     speed_cost: 0.04
 
@@ -37,7 +36,7 @@ beats:
   - id: hook
     narration: >
       These creatures need food to survive, and two meals to have a baby.
-      Fast ones find more food. So why doesn't evolution just make them faster and faster?
+      Fast ones reach food first. So why doesn't evolution just make them faster and faster?
     scenes:
       - id: hook-wide
         days: [0, 1]
@@ -47,9 +46,9 @@ beats:
 
   - id: rules
     narration: >
-      Every morning each creature gets the same energy. Moving costs energy, and the
-      cost grows with the square of speed. A creature that eats nothing dies. One meal,
-      it survives. Two meals, it survives and has a baby that inherits its speed, give or take a little.
+      Every morning ninety pieces of food appear, and every creature gets the same energy.
+      Moving costs energy, and the cost grows with the square of speed. No meal, it dies.
+      One meal, it survives. Two meals, it has a baby that inherits its speed, give or take a little.
     scenes:
       - id: rules-close
         days: [2, 2]
@@ -61,28 +60,28 @@ beats:
         overlays:
           - {type: counter, what: day}
 
-  - id: evolution
+  - id: efficiency
     narration: >
-      Let's run it for a hundred and fifty generations. Red creatures are fast, blue ones are slow.
-      At first, speed pays off and the population gets faster.
+      If each creature were alone, the math says the best speed is the one that covers the
+      most ground per unit of energy: the square root of the base cost over the speed cost. Here, that's five.
     scenes:
-      - id: evo-run
-        days: [5, 90]
+      - id: efficiency-run
+        days: [5, 60]
         camera: {preset: orbit, height_deg: 55, orbit_deg: 90}
         overlays:
           - {type: counter, what: day}
-          - {type: chart, series: day_mean_speed, kind: line, position: bottom_right}
+          - {type: chart, series: day_mean_speed, kind: line, position: bottom_right, reference: 5.0, reference_label: "most efficient"}
 
-  - id: prediction
+  - id: race
     narration: >
-      But it stops at about five. With these costs, the math says the best speed is the
-      square root of the base cost over the speed cost, which is exactly five.
+      But they blow straight past five. Food is shared, and a meal you eat early is a meal nobody else gets.
+      Competition turns foraging into a race, and the population settles at about twice the efficient speed.
     scenes:
-      - id: evo-settle
-        days: [91, 149]
+      - id: race-settle
+        days: [61, 199]
         camera: {preset: orbit, height_deg: 60, orbit_deg: 60}
         overlays:
-          - {type: chart, series: day_mean_speed, kind: line, position: bottom_right, reference: 5.0, reference_label: "predicted optimum"}
+          - {type: chart, series: day_mean_speed, kind: line, position: bottom_right, reference: 5.0, reference_label: "most efficient"}
 
 publish:
   privacy: private

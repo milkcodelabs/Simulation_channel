@@ -45,6 +45,7 @@ def _registry() -> dict[str, SimEntry]:
                 "day_deaths",
                 "day_culled",
                 "day_mean_food",
+                "day_food_left",
             ),
         ),
     ]

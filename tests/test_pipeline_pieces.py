@@ -39,7 +39,7 @@ def test_recorder_rejects_ragged_columns():
 
 def test_plan_covers_scenes_in_order(tmp_path):
     spec, params = load_spec(EXAMPLE)
-    params = params.model_copy(update={"days": 150, "record_every": 40})  # coarse frames keep the test fast
+    params = params.model_copy(update={"days": 200, "record_every": 40})  # coarse frames keep the test fast
     data = sims.get(spec.sim.name).run(params, spec.sim.seed)
     plan = build_plan(spec, data, tmp_path / "sim.npz", beat_seconds={b.id: 2.0 for b in spec.beats})
     assert [s.id for s in plan.scenes] == [s.id for _, s in spec.scenes()]

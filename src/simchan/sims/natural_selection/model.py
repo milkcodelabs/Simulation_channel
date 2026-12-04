@@ -1,21 +1,25 @@
-"""Speed-vs-energy natural selection on a 2D torus.
+"""Speed-vs-energy natural selection with scarce food, in a walled arena.
 
-Creatures forage for food in a periodic square arena. Each creature has one
-heritable trait, its cruising speed ``v``. Moving fast sweeps more ground per
-unit time, but energy burns at ``base_cost + speed_cost * v**2`` per unit time,
-so a fast creature runs out of energy (and stops foraging) sooner. Each day:
+Creatures forage in a square arena with solid walls (they bounce off them).
+Each creature has one heritable trait, its cruising speed ``v``. Moving fast
+sweeps more ground per unit time, but energy burns at
+``base_cost + speed_cost * v**2`` per unit time, so a fast creature runs out of
+energy (and stops foraging) sooner. Each day:
 
+* at dawn ``food_per_day`` food items appear (uniformly, or in patches) and
+  whatever is left at dusk rots, so creatures compete for a fixed supply,
 * every creature starts with ``energy_budget`` and forages until it is out of
   energy or the day ends,
 * a creature that ate 0 food dies, 1 food survives, 2 or more survives and
-  produces one offspring, starting at the parent's position, whose speed is ``v * exp(mutation_sigma * N(0, 1))``,
+  produces one offspring, starting at the parent's position, whose speed is
+  ``v * exp(mutation_sigma * N(0, 1))``,
 * if the population exceeds ``carrying_capacity`` a uniformly random subset is
-  culled down to it. The cull ignores traits, so it does not bias selection.
+  culled down to it. With scarce food this rarely triggers; it is a safety cap.
 
-Eaten food immediately respawns at a uniformly random position, which keeps
-food density constant. Under these rules the per-creature food count is
-Poisson with a closed-form mean (see :mod:`.analytic`), which is what the
-validation tests check against.
+Because food is shared, a creature's success depends on everyone else's speed:
+fast creatures grab food before it runs out. :mod:`.analytic` predicts daily
+intake with a mean-field depletion model and the evolutionarily stable speed
+from it, and the validation tests compare the sim against both.
 
 The simulation is deterministic for a given seed.
 """
@@ -23,6 +27,7 @@ The simulation is deterministic for a given seed.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import Literal
 
 import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -37,8 +42,13 @@ class SpeedSelectionParams(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     days: int = Field(60, ge=1, le=5000, description="Number of simulated days (generations).")
-    arena_size: float = Field(60.0, gt=0, description="Side length L of the periodic square arena.")
-    food_count: int = Field(72, ge=1, description="Food items in the arena at all times (respawned when eaten).")
+    arena_size: float = Field(60.0, gt=0, description="Side length L of the walled square arena.")
+    food_per_day: int = Field(90, ge=1, description="Food items that appear each dawn. Leftovers rot at dusk.")
+    food_layout: Literal["uniform", "patches"] = Field(
+        "uniform", description="'patches' clusters food around a few random centres each day."
+    )
+    patch_count: int = Field(4, ge=1, description="Number of food patches per day when food_layout is 'patches'.")
+    patch_spread: float = Field(5.0, gt=0, description="Std of food positions around a patch centre.")
     sense_radius: float = Field(1.0, gt=0, description="A creature eats any food within this distance of its path.")
     day_length: float = Field(20.0, gt=0, description="Length of one day in time units.")
     dt: float = Field(0.05, gt=0, description="Integration time step.")
@@ -49,7 +59,7 @@ class SpeedSelectionParams(BaseModel):
     initial_speed: float = Field(2.0, gt=0)
     initial_speed_spread: float = Field(0.0, ge=0, description="Lognormal sigma of initial speeds around initial_speed.")
     mutation_sigma: float = Field(0.08, ge=0, description="Lognormal sigma applied to offspring speed.")
-    carrying_capacity: int = Field(150, ge=1)
+    carrying_capacity: int = Field(1000, ge=1, description="Safety cap; scarce food normally limits the population.")
     wander: float = Field(
         0.05, ge=0, description="Stationary std of path curvature (1/length). 0 means straight lines."
     )
@@ -60,11 +70,13 @@ class SpeedSelectionParams(BaseModel):
     def _check(self) -> "SpeedSelectionParams":
         if self.dt > self.day_length:
             raise ValueError("dt must not exceed day_length")
+        if self.sense_radius * 4 > self.arena_size:
+            raise ValueError("arena_size must be at least 4 * sense_radius")
         return self
 
     @property
-    def food_density(self) -> float:
-        return self.food_count / self.arena_size**2
+    def area(self) -> float:
+        return self.arena_size**2
 
     @property
     def steps_per_day(self) -> int:
@@ -104,6 +116,7 @@ class Population:
 class DayResult:
     food_eaten: np.ndarray  # per creature, aligned with the population at day start
     forage_time: np.ndarray
+    food_left: int
 
 
 @dataclass
@@ -115,11 +128,32 @@ class DaySummary:
     deaths: list[int] = field(default_factory=list)
     culled: list[int] = field(default_factory=list)
     mean_food: list[float] = field(default_factory=list)
+    food_left: list[int] = field(default_factory=list)
 
 
-def _wrap(d: np.ndarray, L: float) -> np.ndarray:
-    """Wrap displacement vectors into [-L/2, L/2)."""
-    return (d + 0.5 * L) % L - 0.5 * L
+def forage_time(p: SpeedSelectionParams, v: np.ndarray | float) -> np.ndarray:
+    """Time until a creature of speed v runs out of energy, capped at the day length."""
+    v = np.asarray(v, dtype=float)
+    burn = p.base_cost + p.speed_cost * v**2
+    with np.errstate(divide="ignore"):
+        t = np.where(burn > 0, p.energy_budget / np.where(burn > 0, burn, 1.0), np.inf)
+    return np.minimum(t, p.day_length)
+
+
+def reflect(pos: np.ndarray, heading: np.ndarray, curvature: np.ndarray, L: float) -> None:
+    """Bounce off the walls of [0, L]^2 in place (specular reflection)."""
+    for axis in (0, 1):
+        x = pos[:, axis]
+        low, high = x < 0, x > L
+        hit = low | high
+        if not hit.any():
+            continue
+        x[low] = -x[low]
+        x[high] = 2 * L - x[high]
+        # Mirror the heading across the wall; curvature flips with the mirror image.
+        heading[hit] = (np.pi - heading[hit]) if axis == 0 else -heading[hit]
+        heading[hit] %= 2 * np.pi
+        curvature[hit] = -curvature[hit]
 
 
 class SpeedSelectionSim:
@@ -141,44 +175,58 @@ class SpeedSelectionSim:
             parent=np.full(n, -1, dtype=np.int64),
         )
         self.next_id = n
-        self.food = self.rng.uniform(0, L, size=(params.food_count, 2))
-        self.food_ids = np.arange(params.food_count, dtype=np.int64)
-        self.next_food_id = params.food_count
+        self.next_food_id = 0
         self.day = 0
         self.summary = DaySummary()
 
+    # ------------------------------------------------------------------ food
+    def _spawn_food(self) -> tuple[np.ndarray, np.ndarray]:
+        p = self.p
+        L, m = p.arena_size, p.food_per_day
+        if p.food_layout == "uniform":
+            pos = self.rng.uniform(0, L, size=(m, 2))
+        else:
+            centres = self.rng.uniform(0.15 * L, 0.85 * L, size=(p.patch_count, 2))
+            which = self.rng.integers(0, p.patch_count, size=m)
+            pos = centres[which] + self.rng.normal(0, p.patch_spread, size=(m, 2))
+            # Fold stray items back inside the walls.
+            pos = np.abs(pos)
+            pos = np.where(pos > L, 2 * L - pos, pos)
+            pos = np.clip(pos, 0, L)
+        ids = np.arange(self.next_food_id, self.next_food_id + m, dtype=np.int64)
+        self.next_food_id += m
+        return pos, ids
+
     # ------------------------------------------------------------------ physics
     def forage_time(self, speed: np.ndarray) -> np.ndarray:
-        p = self.p
-        burn = p.base_cost + p.speed_cost * speed**2
-        with np.errstate(divide="ignore"):
-            t = np.where(burn > 0, p.energy_budget / np.where(burn > 0, burn, 1.0), np.inf)
-        return np.minimum(t, p.day_length)
+        return forage_time(self.p, speed)
 
-    def _eat(self, start: np.ndarray, step: np.ndarray, active: np.ndarray) -> list[tuple[int, int]]:
-        """Return (creature, food) pairs eaten this step.
+    def _eat(
+        self, start: np.ndarray, step: np.ndarray, active: np.ndarray, food: np.ndarray, alive: np.ndarray
+    ) -> list[tuple[int, int]]:
+        """Return (creature, food index) pairs eaten this step.
 
         A food item is eaten when its distance to the creature's straight path
         segment ``start -> start + step`` is at most ``sense_radius``. If several
         creatures reach one food item in the same step, the one that reaches it
         earliest along its segment wins.
         """
-        p = self.p
-        L, R = p.arena_size, p.sense_radius
+        R = self.p.sense_radius
         idx = np.flatnonzero(active)
-        if idx.size == 0:
+        live = np.flatnonzero(alive)
+        if idx.size == 0 or live.size == 0:
             return []
         seg = step[idx]
         seg_len = np.linalg.norm(seg, axis=1)
-        mid = (start[idx] + 0.5 * seg) % L
-        tree = cKDTree(self.food % L, boxsize=L)
+        mid = start[idx] + 0.5 * seg
+        tree = cKDTree(food[live])
         cands = tree.query_ball_point(mid, r=R + 0.5 * seg_len + 1e-9, return_sorted=False)
         lens = np.fromiter((len(c) for c in cands), dtype=np.int64, count=len(cands))
         if lens.sum() == 0:
             return []
         ci = np.repeat(np.arange(len(idx)), lens)
-        fi = np.fromiter((f for c in cands for f in c), dtype=np.int64, count=int(lens.sum()))
-        d = _wrap(self.food[fi] - start[idx][ci], L)
+        fi = live[np.fromiter((f for c in cands for f in c), dtype=np.int64, count=int(lens.sum()))]
+        d = food[fi] - start[idx][ci]
         s = seg[ci]
         ss = np.einsum("ij,ij->i", s, s)
         t = np.clip(np.einsum("ij,ij->i", d, s) / np.where(ss > 0, ss, 1.0), 0.0, 1.0)
@@ -196,21 +244,13 @@ class SpeedSelectionSim:
         win = order[first]
         return list(zip(idx[ci[win]].tolist(), fi[win].tolist()))
 
-    def _respawn(self, food_idx: list[int]) -> None:
-        if not food_idx:
-            return
-        k = len(food_idx)
-        self.food[food_idx] = self.rng.uniform(0, self.p.arena_size, size=(k, 2))
-        self.food_ids[food_idx] = np.arange(self.next_food_id, self.next_food_id + k)
-        self.next_food_id += k
-
     def _wander(self, pop: Population, ds: np.ndarray) -> None:
         """Smoothly curving paths.
 
         Curvature is an Ornstein-Uhlenbeck process in arc length, clipped so the
         turning radius never drops below ``2 * sense_radius``. Paths therefore
         never fold back onto ground they have just swept, which keeps the
-        swept-area formula in :mod:`.analytic` exact up to rare loop closures.
+        swept-area formulas in :mod:`.analytic` accurate.
         """
         p = self.p
         decay = np.exp(-ds / p.wander_length)
@@ -224,25 +264,25 @@ class SpeedSelectionSim:
         p = self.p
         pop = self.pop
         n = len(pop)
-        L = p.arena_size
         steps = p.steps_per_day
         dt = p.dt
         tau = self.forage_time(pop.speed)
         eaten = np.zeros(n, dtype=np.int64)
-        # Eating happens along the path, so food sitting under a creature at
-        # dawn is picked up by the first step's segment (t = 0 end point).
+        food, food_ids = self._spawn_food()
+        alive = np.ones(len(food), dtype=bool)
         for k in range(steps):
             t0 = k * dt
             # Fraction of this step the creature still has energy for.
             frac = np.clip((tau - t0) / dt, 0.0, 1.0)
             active = frac > 0
             step = (pop.speed * dt * frac)[:, None] * np.stack([np.cos(pop.heading), np.sin(pop.heading)], axis=1)
-            pairs = self._eat(pop.pos, step, active)
+            pairs = self._eat(pop.pos, step, active, food, alive)
             if pairs:
                 c, f = zip(*pairs)
                 np.add.at(eaten, np.asarray(c), 1)
-                self._respawn(list(f))
-            pop.pos = (pop.pos + step) % L
+                alive[np.asarray(f)] = False
+            pop.pos = pop.pos + step
+            reflect(pop.pos, pop.heading, pop.curvature, p.arena_size)
             if p.wander > 0:
                 self._wander(pop, pop.speed * dt * frac)
             if recorder is not None and (k % p.record_every == 0 or k == steps - 1):
@@ -259,10 +299,11 @@ class SpeedSelectionSim:
                             "active": (tau > t0 + dt).astype(np.int8),
                             "eaten": eaten,
                         },
-                        "food": {"id": self.food_ids, "x": self.food[:, 0], "y": self.food[:, 1]},
+                        # Fixed-size table per day: row j is the same food slot all day.
+                        "food": {"id": food_ids, "x": food[:, 0], "y": food[:, 1], "alive": alive.astype(np.int8)},
                     },
                 )
-        return DayResult(food_eaten=eaten, forage_time=tau)
+        return DayResult(food_eaten=eaten, forage_time=tau, food_left=int(alive.sum()))
 
     def end_of_day(self, result: DayResult) -> None:
         """Apply survival, reproduction and the carrying-capacity cull."""
@@ -297,6 +338,7 @@ class SpeedSelectionSim:
         s.deaths.append(int((~survive).sum()))
         s.culled.append(int(culled))
         s.mean_food.append(float(eaten.mean()) if len(pop) else float("nan"))
+        s.food_left.append(result.food_left)
         self.pop = new
         self.day += 1
 
@@ -316,6 +358,8 @@ class SpeedSelectionSim:
                 "seed": self.seed,
                 "params": self.p.model_dump(),
                 "days_run": self.day,
+                "day_length": self.p.day_length,
+                "bounds": [[0.0, self.p.arena_size], [0.0, self.p.arena_size]],
             },
             series={
                 "day_population": np.asarray(s.population),
@@ -325,6 +369,7 @@ class SpeedSelectionSim:
                 "day_deaths": np.asarray(s.deaths),
                 "day_culled": np.asarray(s.culled),
                 "day_mean_food": np.asarray(s.mean_food),
+                "day_food_left": np.asarray(s.food_left),
             },
         )
 

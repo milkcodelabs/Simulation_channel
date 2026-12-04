@@ -1,55 +1,36 @@
-"""Validation of the speed-selection sim against closed-form results.
+"""Validation of the speed-selection sim against swept-area and mean-field predictions.
 
-Each statistical test uses a fixed seed and a tolerance of several standard
-errors, so it is deterministic and fails only if the physics is wrong.
+Each statistical test uses fixed seeds and a tolerance of a few standard
+errors (or a stated relative bound where the theory itself is approximate),
+so the tests are deterministic and fail only if the physics changes.
 """
 
 from __future__ import annotations
 
 import numpy as np
 import pytest
-from scipy import optimize, stats
+from scipy import stats
 
 from simchan.sims.natural_selection import SpeedSelectionParams, SpeedSelectionSim
 from simchan.sims.natural_selection import analytic as A
 
 
-def _sparse_params(**kw) -> SpeedSelectionParams:
-    """A big arena with few creatures, so creatures do not compete for food."""
-    base = dict(
-        arena_size=400.0,
-        food_count=3200,  # rho = 0.02
-        initial_population=60,
-        carrying_capacity=10_000,
-        mutation_sigma=0.0,
-        days=1,
-    )
-    base.update(kw)
-    return SpeedSelectionParams(**base)
+def _one_day(p: SpeedSelectionParams, speeds: np.ndarray, seed: int) -> np.ndarray:
+    sim = SpeedSelectionSim(p.model_copy(update={"initial_population": len(speeds)}), seed)
+    sim.pop.speed[:] = speeds
+    return sim.step_day().food_eaten
 
 
-def _food_counts(p: SpeedSelectionParams, speed: float, days: int, seed: int) -> np.ndarray:
-    """Food eaten per creature on days 1..days (after the first day), at one fixed speed, no births or deaths."""
-    sim = SpeedSelectionSim(p.model_copy(update={"initial_speed": speed}), seed)
-    sim.step_day()  # day 0 includes the start disk; see test_first_day_includes_start_disk
-    return np.concatenate([sim.step_day().food_eaten for _ in range(days)])
-
-
-@pytest.mark.parametrize("wander", [0.0, 0.05])
-@pytest.mark.parametrize("speed", [1.0, 5.0, 9.0])
-def test_food_encounters_are_poisson_with_kinetic_mean(speed, wander):
-    """Mean food eaten matches rho * 2 R v tau(v) and the count is Poisson.
-
-    wander=0 is straight-line motion; wander=0.05 is the default curving path.
-    """
-    p = _sparse_params(wander=wander, initial_population=300)
-    n = _food_counts(p, speed, days=10, seed=11)  # 3000 creature-days: SE is 1-2% of the mean
-    lam = float(A.expected_food(p, speed))
-    se = np.sqrt(lam / n.size)
-    assert abs(n.mean() - lam) < 3.5 * se, (n.mean(), lam, se)
-    # Poisson: variance equals mean (index of dispersion ~ 1).
-    assert abs(n.var(ddof=1) / n.mean() - 1) < 0.2
-    # Chi-square goodness of fit against Poisson(lam) on bins 0..4, 5+.
+@pytest.mark.parametrize("speed", [2.0, 5.0, 9.0])
+def test_sparse_intake_is_poisson_with_swept_area_mean(speed):
+    """Few creatures, lots of food: meals are Poisson with mean rho (pi R^2 + 2 R v tau)."""
+    p = SpeedSelectionParams(arena_size=400.0, food_per_day=3200)  # rho = 0.02
+    n = np.concatenate([_one_day(p, np.full(20, speed), s) for s in range(60)])  # 1200 creature-days
+    # 20 creatures deplete under 1% of the food, so correct the density with the mean-field model.
+    lam = float(A.mean_field_intake(p, np.full(20, speed))[0])
+    assert abs(lam / float(A.sparse_intake(p, speed, 0.02)) - 1) < 0.01
+    assert abs(n.mean() - lam) < 3.5 * np.sqrt(lam / n.size), (n.mean(), lam)
+    assert abs(n.var(ddof=1) / n.mean() - 1) < 0.15
     k = np.arange(5)
     expected = np.append(stats.poisson.pmf(k, lam), stats.poisson.sf(4, lam)) * n.size
     observed = np.append([(n == i).sum() for i in k], (n >= 5).sum())
@@ -58,97 +39,109 @@ def test_food_encounters_are_poisson_with_kinetic_mean(speed, wander):
     assert stats.chi2.sf(chi2, keep.sum() - 1) > 1e-3
 
 
-def test_first_day_includes_start_disk():
-    """On day 0 a creature also eats the food in the disk it starts in: rho * (pi R^2 + 2 R v tau)."""
-    p = _sparse_params(initial_population=1500, initial_speed=1.0, arena_size=800.0, food_count=12_800)
-    n = SpeedSelectionSim(p, seed=4).step_day().food_eaten
-    lam = float(A.expected_food(p, 1.0, first_day=True))
-    assert abs(n.mean() - lam) < 3.5 * np.sqrt(lam / n.size), (n.mean(), lam)
+@pytest.mark.parametrize("n,speed", [(20, 5.0), (80, 2.0), (80, 5.0), (150, 8.0)])
+def test_competition_matches_mean_field_depletion(n, speed):
+    """With scarce food, mean meals per creature follow the mean-field depletion model within 3%."""
+    p = SpeedSelectionParams()
+    eaten = np.concatenate([_one_day(p, np.full(n, speed), s) for s in range(12)])
+    lam = float(A.mean_field_intake(p, np.full(n, speed))[0])
+    se = eaten.std() / np.sqrt(eaten.size)
+    assert abs(eaten.mean() - lam) < max(3 * se, 0.03 * lam), (eaten.mean(), lam, se)
 
 
-def test_energy_limits_forage_time():
-    """A creature stops exactly when its energy runs out: tau = E0 / (b + c v^2), capped at the day length."""
-    p = _sparse_params()
-    sim = SpeedSelectionSim(p.model_copy(update={"initial_speed": 6.0, "initial_population": 3}), 0)
-    start = sim.pop.pos.copy()
+def test_mixed_speeds_split_food_as_mean_field_predicts():
+    """Slow and fast creatures sharing food: each group's intake within 6% of the mean-field model.
+
+    The model is approximate here: it slightly overstates how much the faster
+    group gains (see docs/decisions.md, 'Open: mean-field gap').
+    """
+    p = SpeedSelectionParams()
+    speeds = np.where(np.arange(80) % 2 == 0, 2.0, 8.0)
+    totals = np.zeros(2)
+    days = 30
+    for s in range(days):
+        e = _one_day(p, speeds, s)
+        totals += [e[speeds == 2.0].mean(), e[speeds == 8.0].mean()]
+    observed = totals / days
+    mf = A.mean_field_intake(p, speeds)
+    predicted = np.array([mf[0], mf[1]])
+    assert np.all(np.abs(observed / predicted - 1) < 0.06), (observed, predicted)
+
+
+def test_energy_limits_forage_time_and_walls_hold():
+    """tau = E0/(b + c v^2); creatures never leave the arena; path length is exactly v * tau."""
+    p = SpeedSelectionParams(wander=0.0, initial_speed=6.0, initial_population=30, food_per_day=1)
+    sim = SpeedSelectionSim(p, 0)
     res = sim.step_day()
     tau = p.energy_budget / (p.base_cost + p.speed_cost * 36)
     assert np.allclose(res.forage_time, tau)
-    # With no turning, displacement is exactly v * tau.
-    sim2 = SpeedSelectionSim(
-        p.model_copy(update={"initial_speed": 6.0, "initial_population": 3, "wander": 0.0}), 0
+    assert np.all((sim.pop.pos >= 0) & (sim.pop.pos <= p.arena_size))
+    # Path length: integrate recorded motion at full resolution.
+    from simchan.framedata import FrameRecorder
+
+    sim = SpeedSelectionSim(p.model_copy(update={"record_every": 1}), 1)
+    rec = FrameRecorder()
+    start = sim.pop.pos.copy()
+    sim.step_day(rec)
+    data = rec.finish(meta={})
+    xs = np.stack([data.frame("agent", i)["x"] for i in range(data.n_frames)])
+    ys = np.stack([data.frame("agent", i)["y"] for i in range(data.n_frames)])
+    xs = np.vstack([start[:, 0], xs])
+    ys = np.vstack([start[:, 1], ys])
+    # Each step is straight except at a bounce, where the polyline is shorter by under one step.
+    length = np.hypot(np.diff(xs, axis=0), np.diff(ys, axis=0)).sum(axis=0)
+    assert np.all(length <= 6.0 * tau + 1e-6)
+    assert np.all(length > 6.0 * tau - 6.0 * p.dt * 4)
+
+
+def test_fate_rule_matches_expected_offspring():
+    """Mean survivors plus offspring per creature equals the mean of W over the meal distribution."""
+    p = SpeedSelectionParams()
+    eaten = np.concatenate([_one_day(p, np.full(60, 5.0), s) for s in range(15)])
+    contribution = (eaten >= 1).astype(int) + (eaten >= 2)
+    lam = eaten.mean()
+    # If meals are Poisson(lam), W(lam) predicts the mean contribution.
+    assert abs(contribution.mean() - float(A.expected_offspring_from_food(lam))) < 3 * contribution.std() / np.sqrt(
+        contribution.size
     )
-    start = sim2.pop.pos.copy()
-    sim2.step_day()
-    disp = (sim2.pop.pos - start + p.arena_size / 2) % p.arena_size - p.arena_size / 2
-    assert np.allclose(np.linalg.norm(disp, axis=1), 6.0 * tau)
 
 
-def test_expected_offspring_matches_fate_rule():
-    """Mean (survivors + offspring) per creature matches W(v) = 2 - 2e^-l - l e^-l."""
-    p = _sparse_params()
-    for speed in (2.0, 5.0):
-        n = _food_counts(p, speed, days=8, seed=3)
-        observed_w = (n >= 1).mean() + (n >= 2).mean()
-        w = float(A.expected_offspring(p, speed))
-        se = np.sqrt(((n >= 1).astype(int) + (n >= 2)).var() / n.size)
-        assert abs(observed_w - w) < 4 * se, (speed, observed_w, w)
+def test_population_settles_near_mean_field_equilibrium():
+    p = SpeedSelectionParams(days=60, initial_speed=5.0, mutation_sigma=0.0)
+    sim = SpeedSelectionSim(p, seed=3)
+    sim.run(record=False)
+    observed = np.mean(sim.summary.population[-30:])
+    predicted = A.equilibrium_population(p, 5.0)
+    assert abs(observed / predicted - 1) < 0.12, (observed, predicted)
 
 
-def test_optimal_speed_closed_form_matches_numeric():
-    for kw in [{}, {"base_cost": 0.5, "speed_cost": 0.1}, {"energy_budget": 60.0}]:
-        p = SpeedSelectionParams(**kw)
-        res = optimize.minimize_scalar(lambda v: -A.expected_offspring(p, v), bounds=(0.01, 50), method="bounded")
-        assert abs(res.x - A.optimal_speed(p)) < 1e-3 * max(1, A.optimal_speed(p))
-
-
-def test_two_types_follow_replicator_dynamics():
-    """Without mutation, the frequency of a fast type follows p' = p W_a / mean(W), averaged over seeds.
-
-    The carrying-capacity cull is trait-blind, so it only adds drift.
-    """
-    slow, fast = 2.0, 5.0
-    p = _sparse_params(
-        arena_size=300.0, food_count=1800, carrying_capacity=400, initial_population=200, days=6
-    )
-    w_slow, w_fast = float(A.expected_offspring(p, slow)), float(A.expected_offspring(p, fast))
-    trajectories = []
-    for seed in range(6):
-        sim = SpeedSelectionSim(p, seed)
-        sim.pop.speed[:] = np.where(np.arange(len(sim.pop)) % 2 == 0, slow, fast)
-        freq = [0.5]
-        for _ in range(p.days):
-            sim.end_of_day(sim.step_day())
-            freq.append(float(np.isclose(sim.pop.speed, fast).mean()))
-        trajectories.append(freq)
-    observed = np.mean(trajectories, axis=0)
-    predicted = [0.5]
-    for _ in range(p.days):
-        predicted.append(A.replicator_step(predicted[-1], w_fast, w_slow))
-    assert np.max(np.abs(observed - np.asarray(predicted))) < 0.04, (observed, predicted)
+def test_ess_is_faster_than_efficient_speed_and_has_zero_gradient():
+    p = SpeedSelectionParams()
+    ess = A.ess_speed(p)
+    assert A.efficient_speed(p) == pytest.approx(5.0)
+    assert ess > 1.5 * A.efficient_speed(p)
+    # Without competition (abundant food, tiny population) the ESS falls back to the efficient speed.
+    sparse = p.model_copy(update={"arena_size": 2000.0, "food_per_day": 100_000, "carrying_capacity": 1})
+    assert A.ess_speed(sparse) == pytest.approx(A.efficient_speed(sparse), rel=0.02)
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("start", [2.0, 9.0])
-def test_mean_speed_evolves_to_optimum(start):
-    """With mutation, mean speed approaches sqrt(b/c) from either side."""
-    p = SpeedSelectionParams(
-        days=220,
-        initial_speed=start,
-        mutation_sigma=0.1,
-        carrying_capacity=200,
-        initial_population=100,
-        arena_size=80.0,
-        food_count=128,
-    )
+@pytest.mark.parametrize("start", [2.0, 20.0])
+def test_competition_drives_speed_above_efficient_speed(start):
+    """From either side, evolution settles well above sqrt(b/c) and near the mean-field ESS.
+
+    The sim settles about 15% below the mean-field ESS (about 10 vs 12); the
+    band here is wide on purpose until that gap is explained.
+    """
+    p = SpeedSelectionParams(days=260, initial_speed=start, mutation_sigma=0.1)
     sim = SpeedSelectionSim(p, seed=7)
     sim.run(record=False)
-    late = np.mean(sim.summary.mean_speed[-40:])
-    assert abs(late - A.optimal_speed(p)) / A.optimal_speed(p) < 0.12, late
+    late = np.mean(sim.summary.mean_speed[-80:])
+    assert late > 1.6 * A.efficient_speed(p), late
+    assert abs(late / A.ess_speed(p) - 1) < 0.25, late
 
 
 def test_no_selection_without_variation():
-    """All creatures identical and no mutation: the trait never changes."""
     p = SpeedSelectionParams(days=10, mutation_sigma=0.0)
     sim = SpeedSelectionSim(p, seed=5)
     sim.run(record=False)
@@ -166,9 +159,15 @@ def test_same_seed_same_output():
     assert not np.array_equal(a.groups["agent"]["x"][:100], c.groups["agent"]["x"][:100])
 
 
+def test_patchy_food_stays_inside_walls():
+    p = SpeedSelectionParams(days=2, food_layout="patches", patch_spread=20.0)
+    data = SpeedSelectionSim(p, seed=1).run()
+    f = data.groups["food"]
+    assert np.all((f["x"] >= 0) & (f["x"] <= p.arena_size) & (f["y"] >= 0) & (f["y"] <= p.arena_size))
+
+
 def test_population_respects_carrying_capacity():
-    p = SpeedSelectionParams(days=25, carrying_capacity=60)
+    p = SpeedSelectionParams(days=25, carrying_capacity=30, food_per_day=400, initial_population=20)
     sim = SpeedSelectionSim(p, seed=2)
     sim.run(record=False)
-    assert max(sim.summary.population) <= 60
-    assert len(sim.pop) <= 60
+    assert max(sim.summary.population) <= 30

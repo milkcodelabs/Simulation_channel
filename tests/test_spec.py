@@ -19,7 +19,7 @@ def raw() -> dict:
 def test_example_spec_is_valid():
     spec, params = load_spec(EXAMPLE)
     assert spec.sim.name == "natural_selection.speed"
-    assert params.days == 150
+    assert params.days == 200
 
 
 def test_unknown_key_rejected(raw):
@@ -47,7 +47,7 @@ def test_unknown_sim_rejected(raw):
 
 
 def test_scene_beyond_sim_days_rejected(raw):
-    raw["beats"][-1]["scenes"][0]["days"] = [100, 150]
+    raw["beats"][-1]["scenes"][0]["days"] = [100, 200]
     with pytest.raises(SpecError, match="beyond the sim"):
         validate_spec(raw)
 

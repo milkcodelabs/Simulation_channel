@@ -30,6 +30,13 @@ STYLE = {
     "ground": (0.010, 0.013, 0.020),
     "arena": (0.030, 0.040, 0.058),
     "arena_edge": (0.25, 0.55, 0.95),
+    "wall": (0.05, 0.06, 0.08),
+    "wall_height": 1.6,
+    "wall_thickness": 0.6,
+    "min_frames_per_day_cycle": 45,
+    "night_sky": (0.008, 0.012, 0.035),
+    "day_sky": (0.035, 0.055, 0.10),
+    "dusk_sky": (0.09, 0.04, 0.03),
     "food": (0.10, 0.85, 0.25),
     "eye_white": (0.95, 0.95, 0.95),
     "pupil": (0.01, 0.01, 0.01),
@@ -52,6 +59,7 @@ def parse_args() -> argparse.Namespace:
     ap.add_argument("--scale", type=int, default=100, help="Resolution percentage, for quick previews.")
     ap.add_argument("--max-frames", type=int, default=None, help="Only render the first N frames.")
     ap.add_argument("--device", choices=["auto", "cpu"], default="auto")
+    ap.add_argument("--frames", default=None, help="Comma-separated frame numbers to render as stills, e.g. 1,120,300.")
     return ap.parse_args(argv)
 
 
@@ -63,6 +71,7 @@ class Run:
         z = np.load(path, allow_pickle=False)
         self.meta = json.loads(str(z["meta"]))
         self.frame_day = z["frame_day"]
+        self.frame_time = z["frame_time"]
         self.groups: dict[str, dict[str, np.ndarray]] = {}
         for key in z.files:
             if "/" in key and not key.startswith("series/"):
@@ -165,25 +174,91 @@ def build_world(L: float) -> None:
     bev.segments = 3
     arena.data.materials.append(material("arena", STYLE["arena"], roughness=0.7))
 
-    # Thin glowing border so the arena edge reads clearly.
-    edge_mat = material("edge", STYLE["arena_edge"], emission=3.0)
-    for x, y, sx, sy in [(0, L / 2, L, 0.15), (0, -L / 2, L, 0.15), (L / 2, 0, 0.15, L), (-L / 2, 0, 0.15, L)]:
-        bpy.ops.mesh.primitive_cube_add(size=1, location=(x, y, 0.02))
+    # Solid walls: the sim bounces creatures off x, y = 0 and L. The wall's inner
+    # face sits exactly on that line; a thin glowing strip on top reads at night.
+    wall_mat = material("wall", STYLE["wall"], roughness=0.6)
+    edge_mat = material("edge", STYLE["arena_edge"], emission=2.0)
+    h, t = STYLE["wall_height"], STYLE["wall_thickness"]
+    for x, y, sx, sy in [
+        (0, L / 2 + t / 2, L + 2 * t, t),
+        (0, -L / 2 - t / 2, L + 2 * t, t),
+        (L / 2 + t / 2, 0, t, L),
+        (-L / 2 - t / 2, 0, t, L),
+    ]:
+        bpy.ops.mesh.primitive_cube_add(size=1, location=(x, y, h / 2))
+        w = bpy.context.active_object
+        w.scale = (sx, sy, h)
+        w.data.materials.append(wall_mat)
+        bpy.ops.mesh.primitive_cube_add(size=1, location=(x, y, h + 0.03))
         e = bpy.context.active_object
-        e.scale = (sx, sy, 0.05)
+        e.scale = (sx, sy, 0.06)
         e.data.materials.append(edge_mat)
 
     bpy.ops.object.light_add(type="SUN", location=(0, 0, 50))
     sun = bpy.context.active_object
-    sun.data.energy = 2.2
-    sun.data.angle = math.radians(8)
-    sun.rotation_euler = (math.radians(40), math.radians(10), math.radians(35))
+    sun.name = "sun"
+    sun.data.angle = math.radians(6)
     bpy.ops.object.light_add(type="AREA", location=(-L * 0.6, -L * 0.6, L * 0.5))
     fill = bpy.context.active_object
-    fill.data.energy = 3.0 * L * L
+    fill.name = "skyfill"
     fill.data.size = L * 0.5
-    fill.data.color = (0.6, 0.75, 1.0)
     fill.rotation_euler = (math.radians(55), 0, math.radians(-45))
+
+
+def _lerp(a, b, f):
+    return tuple(x * (1 - f) + y * f for x, y in zip(a, b))
+
+
+def sky_at(phase: float) -> dict:
+    """Lighting for a moment of the sim day; phase 0 = dawn, 0.5 = noon, 1 = dusk.
+
+    The sim's day is daylight only (creatures forage dawn to dusk), so the sun
+    rises at phase 0 and sets at phase 1. Brightness goes to night level at
+    both ends, which makes the cut from one day's dusk to the next dawn seamless
+    and turns a time-lapse into a visible day/night rhythm.
+    """
+    phase = min(max(phase, 0.0), 1.0)
+    height = math.sin(math.pi * phase)  # 0 at dawn/dusk, 1 at noon
+    elevation = math.radians(4 + 58 * height)
+    azimuth = math.radians(-100 + 200 * phase)  # east to west across the arena
+    warm = max(0.0, 1.0 - 2.5 * height)  # orange near the horizon
+    sun_color = _lerp((1.0, 0.97, 0.92), (1.0, 0.55, 0.25), warm)
+    day = height ** 0.6
+    return {
+        "rotation": (math.pi / 2 - elevation, 0.0, azimuth + math.pi / 2),
+        "sun_energy": 0.12 + 2.3 * day,
+        "sun_color": sun_color,
+        "sky_color": _lerp(STYLE["night_sky"], _lerp(STYLE["day_sky"], STYLE["dusk_sky"], warm), day),
+        "fill_energy": 0.9 + 2.1 * day,
+        "fill_color": _lerp((0.45, 0.55, 1.0), (0.75, 0.82, 1.0), day),
+    }
+
+
+def animate_sky(run: Run, scene_plan: dict, n_frames: int, L: float) -> None:
+    sun = bpy.data.objects["sun"]
+    fill = bpy.data.objects["skyfill"]
+    bg = bpy.context.scene.world.node_tree.nodes["Background"]
+    day_length = float(run.meta.get("day_length") or run.meta["params"]["day_length"])
+    frames = scene_plan["sim_frames"][:n_frames]
+    days_shown = len({int(run.frame_day[int(round(f))]) for f in frames})
+    # Below this many video frames per sim day a lighting cycle would strobe, so
+    # hold a fixed morning light and leave time-keeping to the overlay clock.
+    cycle = len(frames) / max(days_shown, 1) >= STYLE["min_frames_per_day_cycle"]
+    for fi, f in enumerate(frames, start=1):
+        i = int(round(f))
+        sky = sky_at(float(run.frame_time[i]) / day_length if cycle else 0.35)
+        sun.rotation_euler = sky["rotation"]
+        sun.data.energy = sky["sun_energy"]
+        sun.data.color = sky["sun_color"]
+        fill.data.energy = sky["fill_energy"] * L * L
+        fill.data.color = sky["fill_color"]
+        bg.inputs["Color"].default_value = (*sky["sky_color"], 1.0)
+        sun.keyframe_insert("rotation_euler", frame=fi)
+        sun.data.keyframe_insert("energy", frame=fi)
+        sun.data.keyframe_insert("color", frame=fi)
+        fill.data.keyframe_insert("energy", frame=fi)
+        fill.data.keyframe_insert("color", frame=fi)
+        bg.inputs["Color"].keyframe_insert("default_value", frame=fi)
 
 
 def setup_render(plan: dict, args: argparse.Namespace, n_frames: int, out: Path) -> None:
@@ -235,7 +310,7 @@ def animate(run: Run, plan: dict, scene_plan: dict, n_frames: int, L: float) -> 
     half = L / 2
 
     def interp_agents(f: float) -> dict[int, tuple]:
-        """Agent state at fractional sim frame f: wrap-aware lerp between neighbouring frames."""
+        """Agent state at fractional sim frame f: lerp between neighbouring frames of the same day."""
         i0 = int(math.floor(f))
         i1 = min(i0 + 1, len(run.frame_day) - 1)
         a = f - i0
@@ -247,10 +322,10 @@ def animate(run: Run, plan: dict, scene_plan: dict, n_frames: int, L: float) -> 
             x, y, hd = float(A["x"][j]), float(A["y"][j]), float(A["heading"][j])
             jb = b_index.get(int(k))
             if a > 0 and jb is not None and same_day:
-                dx = (float(B["x"][jb]) - x + half) % L - half
-                dy = (float(B["y"][jb]) - y + half) % L - half
                 dh = (float(B["heading"][jb]) - hd + math.pi) % (2 * math.pi) - math.pi
-                x, y, hd = (x + a * dx) % L, (y + a * dy) % L, hd + a * dh
+                x = x + a * (float(B["x"][jb]) - x)
+                y = y + a * (float(B["y"][jb]) - y)
+                hd = hd + a * dh
             out[int(k)] = (x - half, y - half, hd, float(A["speed"][j]), int(A["active"][j]))
         return out
 
@@ -274,7 +349,7 @@ def animate(run: Run, plan: dict, scene_plan: dict, n_frames: int, L: float) -> 
                 continue
             x, y, hd, v, active = s[k]
             if prev is not None:
-                step = math.hypot((x - prev[0] + half) % L - half, (y - prev[1] + half) % L - half)
+                step = math.hypot(x - prev[0], y - prev[1])
                 dist += step
             prev = (x, y)
             z = hop * abs(math.sin(dist * 1.6)) if active else 0.0
@@ -284,7 +359,8 @@ def animate(run: Run, plan: dict, scene_plan: dict, n_frames: int, L: float) -> 
             for path in ("location", "rotation_euler", "scale"):
                 obj.keyframe_insert(path, frame=fi)
 
-    # Food: one object per food slot; it teleports (with a pop-in) when eaten and respawned.
+    # Food: one object per row of the daily food table. Each dawn the slot moves
+    # to that day's spawn point; when eaten it shrinks away; at dusk leftovers rot.
     food_mat = material("food", STYLE["food"], emission=1.2, roughness=0.3)
     bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=2, radius=STYLE["food_radius"])
     proto = bpy.context.active_object
@@ -296,36 +372,26 @@ def animate(run: Run, plan: dict, scene_plan: dict, n_frames: int, L: float) -> 
     slots = [bpy.data.objects.new(f"food_{j}", food_mesh) for j in range(n_slots)]
     for o in slots:
         bpy.context.scene.collection.objects.link(o)
-    # Collect, per slot, the video frames where its food item changes (eaten and respawned).
-    changes: list[list[tuple[int, float, float]]] = [[] for _ in range(n_slots)]
-    last_id = [None] * n_slots
+    last = [None] * n_slots  # (id, alive) last keyed per slot
     for fi, sf in enumerate(nearest, start=1):
         F = run.frame("food", sf)
-        for j in range(n_slots):
-            fid = int(F["id"][j])
-            if fid != last_id[j]:
-                changes[j].append((fi, float(F["x"][j]) - half, float(F["y"][j]) - half))
-                last_id[j] = fid
-    for o, ch in zip(slots, changes):
-        for c, (fi, x, y) in enumerate(ch):
-            o.location = (x, y, STYLE["food_radius"])
-            o.keyframe_insert("location", frame=fi)
-            nxt = ch[c + 1][0] if c + 1 < len(ch) else fi + 1000
-            grow = min(4, (nxt - fi) // 2)
-            # Pop in after a respawn, unless the next respawn is too soon to see it
-            # (fast time-lapse), in which case the food just jumps.
-            if c > 0 and grow >= 1:
-                o.scale = (0.0, 0.0, 0.0)
-                o.keyframe_insert("scale", frame=fi)
-            o.scale = (1.0, 1.0, 1.0)
-            o.keyframe_insert("scale", frame=fi + (grow if c > 0 and grow >= 1 else 0))
+        for j, o in enumerate(slots):
+            state = (int(F["id"][j]), int(F["alive"][j]))
+            if state == last[j]:
+                continue
+            if last[j] is None or state[0] != last[j][0]:
+                o.location = (float(F["x"][j]) - half, float(F["y"][j]) - half, STYLE["food_radius"])
+                o.keyframe_insert("location", frame=fi)
+            o.scale = (1.0, 1.0, 1.0) if state[1] else (0.0, 0.0, 0.0)
+            o.keyframe_insert("scale", frame=fi)
+            last[j] = state
     for o in slots:
         if o.animation_data and o.animation_data.action:
-            set_constant_location(o)
+            set_constant(o)
 
 
-def set_constant_location(obj) -> None:
-    """Teleport food instead of sliding it between spawn points (handles Blender 4.x and 5.x actions)."""
+def set_constant(obj) -> None:
+    """Make food appear, vanish and move in steps, not slides (handles Blender 4.x and 5.x actions)."""
     action = obj.animation_data.action
     curves = []
     if hasattr(action, "fcurves"):
@@ -336,7 +402,7 @@ def set_constant_location(obj) -> None:
                 for bag in strip.channelbags:
                     curves += list(bag.fcurves)
     for fc in curves:
-        if fc.data_path == "location":
+        if fc.data_path in ("location", "scale"):
             for kp in fc.keyframe_points:
                 kp.interpolation = "CONSTANT"
 
@@ -398,9 +464,17 @@ def main() -> None:
     build_blob_mesh()
     animate(run, plan, scene_plan, n_frames, L)
     animate_camera(plan, scene_plan, n_frames, L)
+    animate_sky(run, scene_plan, n_frames, L)
     setup_render(plan, args, n_frames, out)
     print(f"[simchan] rendering scene {args.scene}: {n_frames} frames -> {out}", flush=True)
-    bpy.ops.render.render(animation=True)
+    if args.frames:
+        scene = bpy.context.scene
+        for f in [int(x) for x in args.frames.split(",")]:
+            scene.frame_set(f)
+            scene.render.filepath = str(out / f"frame_{f:04d}.png")
+            bpy.ops.render.render(write_still=True)
+    else:
+        bpy.ops.render.render(animation=True)
     print("[simchan] done", flush=True)
 
 

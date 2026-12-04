@@ -13,9 +13,13 @@ spec.yaml ──► simulate ──► plan ──► render (Blender) ──►
               sim.npz      plan.json  frames/<scene>/     beats/*.wav      video.mp4          approved.json
 ```
 
-Status: simulate, plan, render and a basic encode work. Voice, overlays,
-music, captions and upload are stubs with their interfaces defined. See
-[docs/architecture.md](docs/architecture.md) and
+The framework is domain-general: each kind of simulation (natural selection,
+city epidemics, debris fields, reentry breakups, ...) is a plugin with its own
+validation tests and Blender scene kit. Music is generated per video.
+
+Status: simulate, plan, render (with day/night lighting) and a basic encode
+work for the natural-selection domain. Voice, music, overlays, captions and
+upload are next. See [docs/architecture.md](docs/architecture.md) and
 [docs/decisions.md](docs/decisions.md).
 
 ## Quick start
@@ -23,7 +27,7 @@ music, captions and upload are stubs with their interfaces defined. See
 ```bash
 pip install -e ".[dev]"
 pytest -m "not slow"             # fast tests (~45 s)
-pytest                           # includes the evolution-to-optimum runs (~1.5 min)
+pytest                           # includes the long evolution runs (~1 min more)
 
 simchan validate specs/examples/speed-vs-energy.yaml
 simchan simulate specs/examples/speed-vs-energy.yaml   # -> runs/speed-vs-energy/sim.npz
