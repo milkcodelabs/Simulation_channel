@@ -1,0 +1,99 @@
+# Example video spec. This is the only file the AI writes per video.
+# Validate with:  simchan validate specs/examples/speed-vs-energy.yaml
+spec_version: 1
+id: speed-vs-energy
+title: "Why Evolution Doesn't Make the Fastest Creatures"
+description: |
+  We simulate creatures whose speed is inherited, with a small random
+  mutation each generation. Faster creatures find more food, but burn energy
+  with the square of their speed. Which speed wins, and can we predict it?
+tags: [evolution, natural selection, simulation, biology]
+
+sim:
+  name: natural_selection.speed
+  seed: 42
+  params:
+    days: 200
+    initial_speed: 2.0
+    mutation_sigma: 0.1
+    arena_size: 60
+    food_per_day: 90
+    base_cost: 1.0
+    speed_cost: 0.04
+
+render:
+  resolution: [1920, 1080]
+  fps: 24
+  engine: cycles
+  samples: 64
+  style: neon
+  color_range: [2.0, 14.0]   # speed mapped to the two ends of the colour scale
+
+voice:
+  engine: kokoro
+  voice: am_michael
+
+music:
+  seed: 3   # palette follows render.style unless set here
+
+beats:
+  - id: hook
+    mood: curious
+    narration: >
+      These creatures need food to survive, and two meals to have a baby.
+      Fast ones reach food first. So why doesn't evolution just make them faster and faster?
+    scenes:
+      - id: hook-wide
+        days: [0, 1]
+        camera: {preset: orbit, height_deg: 50, orbit_deg: 40}
+        overlays:
+          - {type: title, text: "Speed vs Energy"}
+
+  - id: rules
+    mood: playful
+    narration: >
+      Every morning ninety pieces of food appear, and every creature gets the same energy.
+      Moving costs energy, and the cost grows with the square of speed. No meal, it dies.
+      One meal, it survives. Two meals, it has a baby that inherits its speed, give or take a little.
+    scenes:
+      - id: rules-close
+        days: [2, 2]
+        weight: 2
+        camera: {preset: closeup, distance: 18, height_deg: 35, orbit_deg: 15}
+      - id: rules-day
+        days: [3, 4]
+        camera: {preset: overview, height_deg: 70, orbit_deg: 0}
+        overlays:
+          - {type: counter, what: day}
+
+  - id: efficiency
+    mood: tense
+    narration: >
+      If each creature were alone, the math says the best speed is the one that covers the
+      most ground per unit of energy: the square root of the base cost over the speed cost. Here, that's five.
+    scenes:
+      - id: efficiency-run
+        days: [5, 60]
+        camera: {preset: orbit, height_deg: 55, orbit_deg: 90}
+        overlays:
+          - {type: counter, what: day}
+          - {type: chart, series: day_mean_speed, kind: line, position: bottom_right, reference: 5.0, reference_label: "most efficient"}
+
+  - id: race
+    mood: driving
+    narration: >
+      But they blow straight past five. Food is shared, and a meal you eat early is a meal nobody else gets.
+      So foraging becomes a race, and the average settles near ten, twice the efficient speed.
+      Yet it never becomes one speed. Once sprinters burn out, the slowpokes still awake get the leftovers,
+      so the arena stays a mix of both.
+    scenes:
+      - id: race-settle
+        days: [61, 199]
+        camera: {preset: orbit, height_deg: 60, orbit_deg: 60}
+        overlays:
+          - {type: counter, what: day}
+          - {type: chart, series: day_mean_speed, kind: line, position: bottom_right, reference: 5.0, reference_label: "most efficient"}
+
+publish:
+  privacy: private
+  category_id: 28
